@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -38,6 +39,7 @@ private const val DESKTOP_UA =
 class MainActivity : ComponentActivity() {
     private var youtubeTab by mutableStateOf(false)
     private var desktop by mutableStateOf(false)
+    private var landscape by mutableStateOf(false)
     private var audioBridgeOn by mutableStateOf(false)
     private var currentYtUrl by mutableStateOf(MOBILE_URL)
     private var fullView by mutableStateOf<View?>(null)
@@ -74,7 +76,7 @@ class MainActivity : ComponentActivity() {
                     action = AudioCaptureService.ACTION_START
                     putExtra(AudioCaptureService.EXTRA_RESULT_CODE, res.resultCode)
                     putExtra(AudioCaptureService.EXTRA_DATA, res.data)
-                    putExtra(AudioCaptureService.EXTRA_CAPTURE_ALL, false)
+                    putExtra(AudioCaptureService.EXTRA_CAPTURE_ALL, true)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(svcIntent)
@@ -96,11 +98,11 @@ class MainActivity : ComponentActivity() {
             audioBridgeOn = active
             notifyCaptureState(active, message)
         }
-        AudioCaptureService.onPcmFrame = { base64, sampleRate ->
+        AudioCaptureService.onPcmFrame = { base64, sampleRate, rms ->
             if (dlmsReady) {
                 dlms.post {
                     dlms.evaluateJavascript(
-                        "window.dlmsNativeBridge&&window.dlmsNativeBridge.pushPcm('$base64',$sampleRate);",
+                        "window.dlmsNativeBridge&&window.dlmsNativeBridge.pushPcm('$base64',$sampleRate,$rms);",
                         null
                     )
                 }
@@ -122,8 +124,8 @@ class MainActivity : ComponentActivity() {
                     dlmsReady = true
                     notifyCaptureState(
                         AudioCaptureService.isRunning,
-                        if (AudioCaptureService.isRunning) "Suara YouTube nyambung menyang DLMS!"
-                        else "Siap • Pencet SAMBUNG SUARA YT kanggo njupuk suara"
+                        if (AudioCaptureService.isRunning) "Suara YouTube nyambung menyang IN A–D DLMS!"
+                        else "Siap • Pencet YT→IN nang ndhuwur kanggo njupuk suara"
                     )
                 }
 
@@ -191,7 +193,7 @@ class MainActivity : ComponentActivity() {
                         Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 6.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         TabButton("DLMS", !youtubeTab) { youtubeTab = false }
                         TabButton("YOUTUBE", youtubeTab) { youtubeTab = true }
@@ -201,6 +203,13 @@ class MainActivity : ComponentActivity() {
                             activeColor = Color(0xFFE11D48)
                         ) {
                             if (audioBridgeOn) stopAudioCapture() else requestAudioCapture()
+                        }
+                        TabButton(
+                            if (landscape) "PORT" else "LAND",
+                            landscape,
+                            activeColor = Color(0xFF2563EB)
+                        ) {
+                            toggleOrientation()
                         }
                         if (youtubeTab) {
                             TabButton(if (desktop) "DESK" else "MOB", false) { toggleMode() }
@@ -252,12 +261,21 @@ class MainActivity : ComponentActivity() {
     ) {
         Button(
             onClick = click,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (on) activeColor else Color(0xFF1B2230)
             )
         ) {
-            Text(text, fontSize = 11.sp, maxLines = 1)
+            Text(text, fontSize = 10.sp, maxLines = 1)
+        }
+    }
+
+    private fun toggleOrientation() {
+        landscape = !landscape
+        requestedOrientation = if (landscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
     }
 
@@ -365,6 +383,11 @@ class MainActivity : ComponentActivity() {
         }
 
         @JavascriptInterface
+        fun toggleLandscape() {
+            runOnUiThread { toggleOrientation() }
+        }
+
+        @JavascriptInterface
         fun startAudioCapture() {
             runOnUiThread { requestAudioCapture() }
         }
@@ -382,6 +405,15 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun getCurrentYouTubeUrl(): String = currentYtUrl
+
+        @JavascriptInterface
+        fun setYouTubeMuted(muted: Boolean) {
+            runOnUiThread {
+                val m = if (muted) "true" else "false"
+                val js = "(function(){document.querySelectorAll('video,audio').forEach(function(el){el.muted=" + m + ";});})();"
+                youtube.evaluateJavascript(js, null)
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")

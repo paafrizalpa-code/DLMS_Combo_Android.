@@ -22,6 +22,7 @@ import androidx.annotation.RequiresApi
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.sqrt
 
 class AudioCaptureService : Service() {
 
@@ -40,7 +41,7 @@ class AudioCaptureService : Service() {
             private set
 
         @Volatile
-        var onPcmFrame: ((base64: String, sampleRate: Int) -> Unit)? = null
+        var onPcmFrame: ((base64: String, sampleRate: Int, rms: Float) -> Unit)? = null
 
         @Volatile
         var onStateChanged: ((active: Boolean, message: String) -> Unit)? = null
@@ -75,7 +76,7 @@ class AudioCaptureService : Service() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(EXTRA_DATA)
                 }
-                val captureAll = intent.getBooleanExtra(EXTRA_CAPTURE_ALL, false)
+                val captureAll = intent.getBooleanExtra(EXTRA_CAPTURE_ALL, true)
                 if (resultCode != 0 && data != null) {
                     startCaptureQ(resultCode, data, captureAll)
                 } else {
@@ -143,6 +144,7 @@ class AudioCaptureService : Service() {
             val configBuilder = AudioPlaybackCaptureConfiguration.Builder(projection)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
             if (!captureAll) {
                 configBuilder.addMatchingUid(Process.myUid())
             }
@@ -177,7 +179,7 @@ class AudioCaptureService : Service() {
             record.startRecording()
             running.set(true)
             isRunning = true
-            notifyState(true, "Suara YouTube nyambung menyang DLMS!")
+            notifyState(true, "Suara YouTube nyambung menyang IN A–D DLMS!")
 
             captureThread = Thread {
                 val samplesPerFrame = 2048
@@ -188,11 +190,16 @@ class AudioCaptureService : Service() {
                     if (read > 0) {
                         val cb = onPcmFrame ?: continue
                         byteBuf.clear()
+                        var sumSq = 0.0
                         for (i in 0 until read) {
-                            byteBuf.putShort(shortBuf[i])
+                            val s = shortBuf[i]
+                            byteBuf.putShort(s)
+                            val n = s / 32768.0
+                            sumSq += n * n
                         }
+                        val rms = (sqrt(sumSq / read) * 2.6).toFloat().coerceIn(0f, 1f)
                         val encoded = Base64.encodeToString(byteBuf.array(), 0, read * 2, Base64.NO_WRAP)
-                        cb(encoded, SAMPLE_RATE)
+                        cb(encoded, SAMPLE_RATE, rms)
                     } else if (read < 0) {
                         break
                     }

@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
     private var fullCallback: WebChromeClient.CustomViewCallback? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var dlmsReady = false
+    @Volatile private var ytDspConfig = ""
 
     private val filePicker =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -452,8 +453,11 @@ class MainActivity : ComponentActivity() {
 
     inner class YtBridge {
         @JavascriptInterface
-        fun pcm(data: String, rate: Int) {
-            if (audioBridgeOn && isBase64(data)) toDlms("pushYt('$data',$rate)")
+        fun dsp(): String = if (audioBridgeOn) ytDspConfig else ""
+
+        @JavascriptInterface
+        fun levels(freq: String, wave: String) {
+            if (isBase64(freq) && isBase64(wave)) toDlms("pushLevels('$freq','$wave')")
         }
 
         @JavascriptInterface
@@ -514,6 +518,11 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun isCapturing(): Boolean = audioBridgeOn
+
+        @JavascriptInterface
+        fun ytDsp(json: String) {
+            ytDspConfig = json
+        }
 
         @JavascriptInterface
         fun ytCommand(cmd: String) {

@@ -17,17 +17,31 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 private const val DLMS_URL = "https://appassets.androidplatform.net/assets/index.html"
@@ -37,6 +51,7 @@ private const val DESKTOP_UA =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 
 class MainActivity : ComponentActivity() {
+    private var showSplash by mutableStateOf(true)
     private var youtubeTab by mutableStateOf(false)
     private var desktop by mutableStateOf(false)
     private var landscape by mutableStateOf(false)
@@ -174,14 +189,31 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+            var splashProgress by remember { mutableFloatStateOf(0f) }
+
+            LaunchedEffect(Unit) {
+                val totalMs = 10_000L
+                val stepMs = 100L
+                var elapsed = 0L
+                while (elapsed < totalMs) {
+                    splashProgress = (elapsed.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+                    delay(stepMs)
+                    elapsed += stepMs
+                }
+                splashProgress = 1f
+                showSplash = false
+            }
+
             BackHandler {
                 when {
+                    showSplash -> {}
                     fullView != null -> fullCallback?.onCustomViewHidden()
                     youtubeTab && youtube.canGoBack() -> youtube.goBack()
                     youtubeTab -> youtubeTab = false
                     else -> finish()
                 }
             }
+
             Box(
                 Modifier
                     .fillMaxSize()
@@ -242,6 +274,140 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                if (showSplash) {
+                    SplashOverlay(progress = splashProgress)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun SplashOverlay(progress: Float) {
+        val infiniteTransition = rememberInfiniteTransition(label = "rainbowShimmer")
+        val shift by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 900f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "shift"
+        )
+
+        val rainbowColors = listOf(
+            Color(0xFFFF1744),
+            Color(0xFFFF9100),
+            Color(0xFFFFEA00),
+            Color(0xFF00E676),
+            Color(0xFF00E5FF),
+            Color(0xFF2979FF),
+            Color(0xFFD500F9),
+            Color(0xFFFF1744)
+        )
+
+        val shinyBrush = Brush.linearGradient(
+            colors = rainbowColors,
+            start = Offset(shift - 450f, 0f),
+            end = Offset(shift + 450f, 80f)
+        )
+
+        val borderBrush = Brush.linearGradient(
+            colors = listOf(
+                Color(0xFF00E5FF),
+                Color(0xFF00E676),
+                Color(0xFFD500F9),
+                Color(0xFFFF9100)
+            ),
+            start = Offset(shift - 300f, 0f),
+            end = Offset(shift + 300f, 300f)
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF05080D), Color(0xFF0B1220), Color(0xFF05080D))
+                    )
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(horizontal = 28.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(164.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .border(3.dp, borderBrush, RoundedCornerShape(28.dp))
+                        .background(Color(0xFF0A0F18))
+                        .padding(6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.splash_logo),
+                        contentDescription = "DLMS Combo Logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(22.dp))
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(28.dp))
+
+                CircularProgressIndicator(
+                    modifier = Modifier.size(44.dp),
+                    color = Color(0xFF22F3C8),
+                    trackColor = Color(0xFF1E293B),
+                    strokeWidth = 4.dp
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Text(
+                    text = "Memuat DLMS... ${(progress * 100).toInt()}%",
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth(0.72f)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(6.dp)),
+                    color = Color(0xFF22F3C8),
+                    trackColor = Color(0xFF1E293B)
+                )
+
+                Spacer(modifier = Modifier.height(28.dp))
+
+                Text(
+                    text = "AFRIZAL SETUDIO",
+                    style = TextStyle(
+                        brush = shinyBrush,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 3.sp,
+                        textAlign = TextAlign.Center
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = "PA 4.8 DSP  •  WISDOM DX-2060",
+                    color = Color(0xFF64748B),
+                    fontSize = 11.sp,
+                    letterSpacing = 2.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }

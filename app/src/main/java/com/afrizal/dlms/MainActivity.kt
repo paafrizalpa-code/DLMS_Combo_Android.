@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
     private var desktop by mutableStateOf(false)
     private var landscape by mutableStateOf(false)
     private var audioBridgeOn by mutableStateOf(false)
+    private var ytMutedByDlms = true
     private var currentYtUrl by mutableStateOf(MOBILE_URL)
     private var fullView by mutableStateOf<View?>(null)
     private var fullCallback: WebChromeClient.CustomViewCallback? = null
@@ -183,6 +184,7 @@ class MainActivity : ComponentActivity() {
                 override fun onPageFinished(view: WebView, url: String?) {
                     super.onPageFinished(view, url)
                     if (!url.isNullOrBlank()) syncYouTubeUrl(url)
+                    applyYouTubeMuteState()
                 }
             }
             loadUrl(MOBILE_URL)
@@ -467,6 +469,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun applyYouTubeMuteState() {
+        val m = if (ytMutedByDlms) "true" else "false"
+        val js = "(function(){" +
+            "window.__dlmsMute=" + m + ";" +
+            "document.querySelectorAll('video,audio').forEach(function(el){el.muted=window.__dlmsMute;});" +
+            "if(!window.__dlmsMuteTimer){" +
+            "window.__dlmsMuteTimer=setInterval(function(){" +
+            "document.querySelectorAll('video,audio').forEach(function(el){if(el.muted!==window.__dlmsMute)el.muted=window.__dlmsMute;});" +
+            "},300);" +
+            "}" +
+            "})();"
+        youtube.evaluateJavascript(js, null)
+    }
+
     private fun toggleMode() {
         setYouTubeModeInternal(!desktop)
     }
@@ -575,9 +591,8 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun setYouTubeMuted(muted: Boolean) {
             runOnUiThread {
-                val m = if (muted) "true" else "false"
-                val js = "(function(){document.querySelectorAll('video,audio').forEach(function(el){el.muted=" + m + ";});})();"
-                youtube.evaluateJavascript(js, null)
+                ytMutedByDlms = muted
+                applyYouTubeMuteState()
             }
         }
     }

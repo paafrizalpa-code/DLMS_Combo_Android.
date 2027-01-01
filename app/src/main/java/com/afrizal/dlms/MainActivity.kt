@@ -1,0 +1,431 @@
+package com.afrizal.dlms
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.*
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
+
+private const val DLMS_URL = "https://appassets.androidplatform.net/assets/index.html"
+private const val MOBILE_URL = "https://m.youtube.com"
+private const val DESKTOP_URL = "https://www.youtube.com"
+private const val DESKTOP_UA =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+
+class MainActivity : ComponentActivity() {
+    private var youtubeTab by mutableStateOf(false)
+    private var desktop by mutableStateOf(false)
+    private var audioBridgeOn by mutableStateOf(false)
+    private var currentYtUrl by mutableStateOf(MOBILE_URL)
+    private var fullView by mutableStateOf<View?>(null)
+    private var fullCallback: WebChromeClient.CustomViewCallback? = null
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var dlmsReady = false
+
+    private val filePicker =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            fileCallback?.onReceiveValue(
+                WebChromeClient.FileChooserParams.parseResult(it.resultCode, it.data)
+            )
+            fileCallback = null
+        }
+
+    private val audioPermLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            val granted = result[Manifest.permission.RECORD_AUDIO] == true ||
+                ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                launchMediaProjectionPrompt()
+            } else {
+                notifyCaptureState(false, "Izin mikrofon/audio dibutuhake kanggo bridge Android")
+            }
+        }
+
+    private val projectionLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            if (res.resultCode == Activity.RESULT_OK && res.data != null) {
+                val svcIntent = Intent(this, AudioCaptureService::class.java).apply {
+                    action = AudioCaptureService.ACTION_START
+                    putExtra(AudioCaptureService.EXTRA_RESULT_CODE, res.resultCode)
+                    putExtra(AudioCaptureService.EXTRA_DATA, res.data)
+                    putExtra(AudioCaptureService.EXTRA_CAPTURE_ALL, false)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(svcIntent)
+                } else {
+                    startService(svcIntent)
+                }
+            } else {
+                notifyCaptureState(false, "Izin capture suara YouTube dibatalake")
+            }
+        }
+
+    private lateinit var dlms: WebView
+    private lateinit var youtube: WebView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        AudioCaptureService.onStateChanged = { active, message ->
+            audioBridgeOn = active
+            notifyCaptureState(active, message)
+        }
+        AudioCaptureService.onPcmFrame = { base64, sampleRate ->
+            if (dlmsReady) {
+                dlms.post {
+                    dlms.evaluateJavascript(
+                        "window.dlmsNativeBridge&&window.dlmsNativeBridge.pushPcm('$base64',$sampleRate);",
+                        null
+                    )
+                }
+            }
+        }
+
+        val assets = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
+        dlms = newWebView().apply {
+            addJavascriptInterface(DlmsBridge(), "AndroidDLMS")
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
+                    assets.shouldInterceptRequest(request.url)
+
+                override fun onPageFinished(view: WebView, url: String) {
+                    super.onPageFinished(view, url)
+                    dlmsReady = true
+                    notifyCaptureState(
+                        AudioCaptureService.isRunning,
+                        if (AudioCaptureService.isRunning) "Suara YouTube nyambung menyang DLMS!"
+                        else "Siap • Pencet SAMBUNG SUARA YT kanggo njupuk suara"
+                    )
+                }
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: WebResourceRequest
+                ): Boolean {
+                    val url = request.url
+                    val host = url.host?.lowercase() ?: return false
+                    if (!request.isForMainFrame) return false
+                    if (host.endsWith("youtube.com") || host == "youtu.be") {
+                        openYouTubeInternal(url.toString())
+                        return true
+                    }
+                    return false
+                }
+            }
+            loadUrl(DLMS_URL)
+        }
+
+        youtube = newWebView().apply {
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: WebResourceRequest
+                ): Boolean {
+                    val scheme = request.url.scheme?.lowercase() ?: return true
+                    return scheme != "http" && scheme != "https"
+                }
+
+                override fun doUpdateVisitedHistory(
+                    view: WebView,
+                    url: String?,
+                    isReload: Boolean
+                ) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    if (!url.isNullOrBlank()) syncYouTubeUrl(url)
+                }
+
+                override fun onPageFinished(view: WebView, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (!url.isNullOrBlank()) syncYouTubeUrl(url)
+                }
+            }
+            loadUrl(MOBILE_URL)
+        }
+
+        setContent {
+            BackHandler {
+                when {
+                    fullView != null -> fullCallback?.onCustomViewHidden()
+                    youtubeTab && youtube.canGoBack() -> youtube.goBack()
+                    youtubeTab -> youtubeTab = false
+                    else -> finish()
+                }
+            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .safeDrawingPadding()
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TabButton("DLMS", !youtubeTab) { youtubeTab = false }
+                        TabButton("YOUTUBE", youtubeTab) { youtubeTab = true }
+                        TabButton(
+                            if (audioBridgeOn) "YT→IN: ON" else "YT→IN: OFF",
+                            audioBridgeOn,
+                            activeColor = Color(0xFFE11D48)
+                        ) {
+                            if (audioBridgeOn) stopAudioCapture() else requestAudioCapture()
+                        }
+                        if (youtubeTab) {
+                            TabButton(if (desktop) "DESK" else "MOB", false) { toggleMode() }
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        AndroidView(
+                            factory = { dlms },
+                            modifier = Modifier.fillMaxSize(),
+                            update = {
+                                it.visibility = if (youtubeTab) View.INVISIBLE else View.VISIBLE
+                            }
+                        )
+                        AndroidView(
+                            factory = { youtube },
+                            modifier = Modifier.fillMaxSize(),
+                            update = {
+                                it.visibility = if (youtubeTab) View.VISIBLE else View.INVISIBLE
+                            }
+                        )
+                    }
+                }
+                fullView?.let { v ->
+                    key(v) {
+                        AndroidView(
+                            factory = { v },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        AudioCaptureService.onPcmFrame = null
+        AudioCaptureService.onStateChanged = null
+        super.onDestroy()
+    }
+
+    @Composable
+    private fun TabButton(
+        text: String,
+        on: Boolean,
+        activeColor: Color = Color(0xFF0EA47F),
+        click: () -> Unit
+    ) {
+        Button(
+            onClick = click,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (on) activeColor else Color(0xFF1B2230)
+            )
+        ) {
+            Text(text, fontSize = 11.sp, maxLines = 1)
+        }
+    }
+
+    private fun openYouTubeInternal(url: String) {
+        runOnUiThread {
+            val clean = url.trim().ifEmpty { if (desktop) DESKTOP_URL else MOBILE_URL }
+            youtubeTab = true
+            if (clean != currentYtUrl) {
+                currentYtUrl = clean
+                youtube.loadUrl(clean)
+            }
+        }
+    }
+
+    private fun setYouTubeModeInternal(isDesktop: Boolean) {
+        runOnUiThread {
+            if (desktop == isDesktop) return@runOnUiThread
+            desktop = isDesktop
+            youtube.settings.userAgentString = if (desktop) DESKTOP_UA else ""
+            val target = if (desktop) DESKTOP_URL else MOBILE_URL
+            currentYtUrl = target
+            youtube.loadUrl(target)
+        }
+    }
+
+    private fun toggleMode() {
+        setYouTubeModeInternal(!desktop)
+    }
+
+    private fun syncYouTubeUrl(url: String) {
+        currentYtUrl = url
+        if (!dlmsReady) return
+        val isVideo = url.contains("youtube.com/watch") ||
+            url.contains("youtu.be/") ||
+            url.contains("youtube.com/shorts/") ||
+            url.contains("youtube.com/live/")
+        if (isVideo) {
+            val quoted = JSONObject.quote(url)
+            dlms.post {
+                dlms.evaluateJavascript(
+                    "window.dlmsNativeBridge&&window.dlmsNativeBridge.onYouTubeUrl($quoted);",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun requestAudioCapture() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            notifyCaptureState(false, "Capture audio internal butuh Android 10+")
+            return
+        }
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isNotEmpty()) {
+            audioPermLauncher.launch(needed.toTypedArray())
+        } else {
+            launchMediaProjectionPrompt()
+        }
+    }
+
+    private fun launchMediaProjectionPrompt() {
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+    }
+
+    private fun stopAudioCapture() {
+        val svcIntent = Intent(this, AudioCaptureService::class.java).apply {
+            action = AudioCaptureService.ACTION_STOP
+        }
+        startService(svcIntent)
+    }
+
+    private fun notifyCaptureState(active: Boolean, message: String) {
+        audioBridgeOn = active
+        if (!dlmsReady) return
+        val quotedMsg = JSONObject.quote(message)
+        dlms.post {
+            dlms.evaluateJavascript(
+                "window.dlmsNativeBridge&&window.dlmsNativeBridge.onCaptureState($active,$quotedMsg);",
+                null
+            )
+        }
+    }
+
+    inner class DlmsBridge {
+        @JavascriptInterface
+        fun openYouTube(url: String?) {
+            openYouTubeInternal(url ?: "")
+        }
+
+        @JavascriptInterface
+        fun setYouTubeMode(isDesktop: Boolean) {
+            setYouTubeModeInternal(isDesktop)
+        }
+
+        @JavascriptInterface
+        fun startAudioCapture() {
+            runOnUiThread { requestAudioCapture() }
+        }
+
+        @JavascriptInterface
+        fun stopAudioCapture() {
+            runOnUiThread { this@MainActivity.stopAudioCapture() }
+        }
+
+        @JavascriptInterface
+        fun isCaptureSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+        @JavascriptInterface
+        fun isCapturing(): Boolean = AudioCaptureService.isRunning
+
+        @JavascriptInterface
+        fun getCurrentYouTubeUrl(): String = currentYtUrl
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun newWebView() = WebView(this).apply {
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+        settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(false)
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        }
+        webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView,
+                callback: ValueCallback<Array<Uri>>,
+                params: FileChooserParams
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                filePicker.launch(params.createIntent())
+                return true
+            }
+
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                fullView = view
+                fullCallback = callback
+            }
+
+            override fun onHideCustomView() {
+                fullView = null
+                fullCallback = null
+            }
+        }
+    }
+}

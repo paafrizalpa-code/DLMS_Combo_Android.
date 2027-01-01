@@ -2484,12 +2484,14 @@
     #ytOpen{text-decoration:none;text-align:center}
     #ytBridgeBtn.is-on{background:#be123c;border-color:#fb7185;color:#fff}
     #ytMonitorBtn.is-on{background:#0f766e;border-color:#2dd4bf;color:#fff}
+    #ytBox img{display:block;width:100%;max-width:480px;aspect-ratio:16/9;object-fit:contain;background:#000;margin:auto;border-radius:8px}
     #ytBox iframe{display:block;width:100%;max-width:480px;aspect-ratio:16/9;margin:auto;border:0;border-radius:8px}
   </style>
   <script>
   (() => {
     const $ = (id) => document.getElementById(id);
     const msg = (t) => { const el = $('ytMsg'); if (el) el.textContent = t; };
+    if (window.AndroidDLMS) return; // nang APK dicekel skrip ngisor
     const android = () => window.AndroidDLMS || null;
     const NAME = { pa48: 'PA 4.8', wisdom: 'WISDOM' };
 
@@ -2797,6 +2799,91 @@
 
     paintBadge();
     setTimeout(() => { if (window._syncYtMute) window._syncYtMute(); }, 300);
+  })();
+  </script>
+
+  <script>
+  (() => {
+    const a = window.AndroidDLMS; if (!a) return;
+    const $ = (i) => document.getElementById(i);
+    const NAME = { pa48: 'PA 4.8', wisdom: 'WISDOM' };
+    const ctlOf = (t) => t === 'wisdom' ? window._wisdomCtrl : t === 'pa48' ? window._pa48Ctrl : null;
+    const msg = (t) => { const e = $('ytMsg'); if (e.textContent !== t) e.textContent = t; };
+    let input = true, full = true, desk = false, playing = false, last = 0, live = null;
+    let ac, bus, proc, rd = 0, wr = 0, primed = false;
+    const N = 96000, L = new Float32Array(N), R = new Float32Array(N);
+    const img = new Image(); img.addEventListener('click', () => a.ytCommand('toggle'));
+    const graph = () => {
+      if (ac) return;
+      ac = window._ac || (window._ac = new (window.AudioContext || window.webkitAudioContext)());
+      bus = ac.createGain(); proc = ac.createScriptProcessor(2048, 1, 2); window._ytProcRef = proc;
+      proc.onaudioprocess = (e) => {
+        const l = e.outputBuffer.getChannelData(0), r = e.outputBuffer.getChannelData(1);
+        if (!primed && wr - rd >= 6144) primed = true;
+        for (let i = 0; i < l.length; i++) {
+          if (primed && rd < wr) { l[i] = L[rd % N]; r[i] = R[rd % N]; rd++; }
+          else { l[i] = r[i] = 0; primed = false; }
+        }
+      };
+      proc.connect(bus);
+    };
+    const pushYt = (data, sr) => {
+      if (!input) return;
+      graph(); if (ac.state !== 'running') ac.resume();
+      const s = atob(data), n = s.length >> 2, k = sr / ac.sampleRate;
+      const at = (j) => ((s.charCodeAt(j) | (s.charCodeAt(j + 1) << 8)) << 16 >> 16) / 32768;
+      for (let p = 0; p < n; p += k) { const j = (p | 0) * 4; L[wr % N] = at(j); R[wr % N] = at(j + 2); wr++; }
+      if (wr - rd > 14400) rd = wr - 6144;
+      last = Date.now();
+    };
+    const paint = () => {
+      const t = window.Decks.route();
+      $('ytRouteBadge').textContent = 'YT IN → ' + (input ? (NAME[t] || 'OFF') + (live ? ' ● LIVE' : '') : 'OFF');
+      const bb = $('ytBridgeBtn'); bb.textContent = input ? 'SUARA YT: NYAMBUNG' : 'SAMBUNG SUARA YT'; bb.classList.toggle('is-on', input);
+      const mb = $('ytMonitorBtn'); mb.textContent = full ? 'OUT: FULL' : 'OUT: METER'; mb.classList.toggle('is-on', full);
+    };
+    const monitor = () => {
+      const mute = window._dlmsMonitorMuted = !!live && !full;
+      [window._pa48MonGain, window._wxMonGain].forEach((g) => { if (g) g.gain.value = mute ? 0 : 1; });
+    };
+    const tick = () => {
+      const t = window.Decks.route(), c = ctlOf(t);
+      const next = input && c && c.on() && Date.now() - last < 600 ? t : null;
+      if (next !== live) {
+        if (live && !window.Decks.playing()) ctlOf(live).playing(false);
+        if (bus) bus.disconnect();
+        if (next) c.route(bus);
+        live = next;
+      }
+      if (live) { if (c.sync) c.sync(); else { c.playing(true); c.apply(); } }
+      monitor();
+      if (input && playing) msg(!t ? 'Pilih SINYAL PA 4.8 utawa WISDOM' : !c.on() ? 'POWER ' + NAME[t] + ' isih OFF' : 'YouTube mlebu ' + NAME[t]);
+      paint();
+    };
+    window.ytStop = () => a.ytCommand('pause');
+    window.dlmsNativeBridge = {
+      pushYt,
+      pushFrame: (b) => setTimeout(() => { img.src = 'data:image/jpeg;base64,' + b; if (!img.isConnected) $('ytBox').replaceChildren(img); }, 120),
+      onYtState: (s) => {
+        if (s.playing && !playing) window.Decks.stop();
+        playing = s.playing;
+        if (!s.id) $('ytBox').replaceChildren();
+      },
+      onCaptureState: (on, m) => { input = !!on; rd = wr; if (m) msg(m); tick(); },
+      onYouTubeUrl: (u) => { $('ytUrl').value = u; }
+    };
+    $('ytPlay').addEventListener('click', () => {
+      window.Decks.stop();
+      const m = $('ytUrl').value.trim().match(/(?:youtu\.be\/|[?&]v=|\/(?:embed|shorts|live)\/|^)([\w-]{11})(?![\w-])/);
+      if (m) a.ytPlay(m[1]); else a.ytCommand('play');
+    });
+    $('ytClose').addEventListener('click', () => { a.ytCommand('pause'); msg('Mandek'); });
+    $('ytBridgeBtn').addEventListener('click', () => input ? a.stopAudioCapture() : a.startAudioCapture());
+    $('ytMonitorBtn').addEventListener('click', () => { full = !full; monitor(); paint(); });
+    $('ytMode').addEventListener('click', (e) => { desk = !desk; e.currentTarget.textContent = 'MODE: ' + (desk ? 'DESKTOP' : 'MOBILE'); a.setYouTubeMode(desk); });
+    $('ytOpen').addEventListener('click', (e) => { e.preventDefault(); a.openYouTube(desk ? 'https://www.youtube.com' : 'https://m.youtube.com'); });
+    setInterval(tick, 250);
+    paint();
   })();
   </script>
 

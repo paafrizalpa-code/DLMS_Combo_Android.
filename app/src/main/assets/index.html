@@ -2444,7 +2444,13 @@
       if (ctl()) { ctl().route(bus); if (playing()) ctl().playing(true); }
       paint();
     };
-    sel.addEventListener('click', (e) => { const b = e.target.closest('[data-to]'); if (b) setRoute(to === b.dataset.to ? null : b.dataset.to); });
+    sel.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-to]'); if (!b) return;
+      const t = b.dataset.to, wx = t === 'wisdom';
+      const shown = document.getElementById(wx ? 'view-wisdom' : 'view-pa48').classList.contains('active');
+      setRoute(shown && to === t ? null : t);
+      if (!shown) document.getElementById(wx ? 'btnSwitchWisdom' : 'btnSwitchPa48').click();
+    });
     setInterval(() => {
       if (to && playing() && ctl()) { if (ctl().sync) ctl().sync(); else ctl().apply(); }
       hint();
@@ -2809,67 +2815,68 @@
     const NAME = { pa48: 'PA 4.8', wisdom: 'WISDOM' };
     const ctlOf = (t) => t === 'wisdom' ? window._wisdomCtrl : t === 'pa48' ? window._pa48Ctrl : null;
     const msg = (t) => { const e = $('ytMsg'); if (e.textContent !== t) e.textContent = t; };
-    let input = true, full = true, desk = false, playing = false, last = 0, live = null;
-    let ac, bus, proc, rd = 0, wr = 0, primed = false;
-    const N = 96000, L = new Float32Array(N), R = new Float32Array(N);
+    let input = true, full = true, desk = false, playing = false, last = 0, live = false, routed = null, bus = null, sent = null;
+    let rf = new Uint8Array(0), rt = new Uint8Array(0);
+    // catet nilai tujuan setelan DSP, ben iso dikirim nang YouTube
+    const setT = AudioParam.prototype.setTargetAtTime;
+    AudioParam.prototype.setTargetAtTime = function (v, ...r) { this._t = v; return setT.call(this, v, ...r); };
+    const KEYS = ['frequency', 'Q', 'gain', 'delayTime', 'pan', 'threshold', 'knee', 'ratio', 'attack', 'release'];
+    const ser = (n) => {
+      const o = { c: n.constructor.name, p: {} };
+      if (n.type) o.type = n.type;
+      if (n.fftSize) { o.fft = n.fftSize; o.sm = n.smoothingTimeConstant; }
+      KEYS.forEach((k) => { const x = n[k]; if (x instanceof AudioParam) o.p[k] = x._t !== undefined ? x._t : x.value; });
+      return o;
+    };
+    // meter & RTA DLMS moco level soko YouTube
+    const meter = (an) => {
+      if (an._yt) return; an._yt = true;
+      const f = an.getByteFrequencyData.bind(an), w = an.getByteTimeDomainData.bind(an);
+      const use = () => live && !window.Decks.playing();
+      an.getByteFrequencyData = (x) => use() ? x.set(rf.subarray(0, x.length)) : f(x);
+      an.getByteTimeDomainData = (x) => use() ? x.set(rt.subarray(0, x.length)) : w(x);
+    };
     const img = new Image(); img.addEventListener('click', () => a.ytCommand('toggle'));
-    const graph = () => {
-      if (ac) return;
-      ac = window._ac || (window._ac = new (window.AudioContext || window.webkitAudioContext)());
-      bus = ac.createGain(); proc = ac.createScriptProcessor(2048, 1, 2); window._ytProcRef = proc;
-      proc.onaudioprocess = (e) => {
-        const l = e.outputBuffer.getChannelData(0), r = e.outputBuffer.getChannelData(1);
-        if (!primed && wr - rd >= 6144) primed = true;
-        for (let i = 0; i < l.length; i++) {
-          if (primed && rd < wr) { l[i] = L[rd % N]; r[i] = R[rd % N]; rd++; }
-          else { l[i] = r[i] = 0; primed = false; }
-        }
-      };
-      proc.connect(bus);
-    };
-    const pushYt = (data, sr) => {
-      if (!input) return;
-      graph(); if (ac.state !== 'running') ac.resume();
-      const s = atob(data), n = s.length >> 2, k = sr / ac.sampleRate;
-      const at = (j) => ((s.charCodeAt(j) | (s.charCodeAt(j + 1) << 8)) << 16 >> 16) / 32768;
-      for (let p = 0; p < n; p += k) { const j = (p | 0) * 4; L[wr % N] = at(j); R[wr % N] = at(j + 2); wr++; }
-      if (wr - rd > 14400) rd = wr - 6144;
-      last = Date.now();
-    };
     const paint = () => {
       const t = window.Decks.route();
       $('ytRouteBadge').textContent = 'YT IN → ' + (input ? (NAME[t] || 'OFF') + (live ? ' ● LIVE' : '') : 'OFF');
       const bb = $('ytBridgeBtn'); bb.textContent = input ? 'SUARA YT: NYAMBUNG' : 'SAMBUNG SUARA YT'; bb.classList.toggle('is-on', input);
       const mb = $('ytMonitorBtn'); mb.textContent = full ? 'OUT: FULL' : 'OUT: METER'; mb.classList.toggle('is-on', full);
     };
-    const monitor = () => {
-      const mute = window._dlmsMonitorMuted = !!live && !full;
-      [window._pa48MonGain, window._wxMonGain].forEach((g) => { if (g) g.gain.value = mute ? 0 : 1; });
-    };
     const tick = () => {
       const t = window.Decks.route(), c = ctlOf(t);
-      const next = input && c && c.on() && Date.now() - last < 600 ? t : null;
-      if (next !== live) {
-        if (live && !window.Decks.playing()) ctlOf(live).playing(false);
-        if (bus) bus.disconnect();
-        if (next) c.route(bus);
-        live = next;
+      const on = !!(input && c && c.on());
+      if (on && routed !== t) {
+        const ac = window._ac || (window._ac = new (window.AudioContext || window.webkitAudioContext)());
+        if (bus) bus.disconnect(); bus = ac.createGain(); c.route(bus); routed = t;
       }
-      if (live) { if (c.sync) c.sync(); else { c.playing(true); c.apply(); } }
-      monitor();
+      const was = live; live = on && Date.now() - last < 600;
+      let conf = '';
+      if (on) {
+        if (live) { if (c.sync) c.sync(); else c.playing(true); }
+        c.apply();
+        const nodes = c.chain();
+        meter(nodes.find((n) => n.fftSize));
+        conf = JSON.stringify({ nodes: nodes.map(ser), out: full ? 1 : 0 });
+      }
+      if (was && !live && c && !window.Decks.playing()) c.playing(false);
+      if (conf !== sent) { sent = conf; a.ytDsp(conf); }
       if (input && playing) msg(!t ? 'Pilih SINYAL PA 4.8 utawa WISDOM' : !c.on() ? 'POWER ' + NAME[t] + ' isih OFF' : 'YouTube mlebu ' + NAME[t]);
       paint();
     };
     window.ytStop = () => a.ytCommand('pause');
     window.dlmsNativeBridge = {
-      pushYt,
-      pushFrame: (b) => setTimeout(() => { img.src = 'data:image/jpeg;base64,' + b; if (!img.isConnected) $('ytBox').replaceChildren(img); }, 120),
+      pushLevels: (f, w) => {
+        const dec = (s) => Uint8Array.from(atob(s), (ch) => ch.charCodeAt(0));
+        rf = dec(f); rt = dec(w); last = Date.now();
+      },
+      pushFrame: (b) => { img.src = 'data:image/jpeg;base64,' + b; if (!img.isConnected) $('ytBox').replaceChildren(img); },
       onYtState: (s) => {
         if (s.playing && !playing) window.Decks.stop();
         playing = s.playing;
         if (!s.id) $('ytBox').replaceChildren();
       },
-      onCaptureState: (on, m) => { input = !!on; rd = wr; if (m) msg(m); tick(); },
+      onCaptureState: (on, m) => { input = !!on; if (m) msg(m); tick(); },
       onYouTubeUrl: (u) => { $('ytUrl').value = u; }
     };
     $('ytPlay').addEventListener('click', () => {
@@ -2879,10 +2886,10 @@
     });
     $('ytClose').addEventListener('click', () => { a.ytCommand('pause'); msg('Mandek'); });
     $('ytBridgeBtn').addEventListener('click', () => input ? a.stopAudioCapture() : a.startAudioCapture());
-    $('ytMonitorBtn').addEventListener('click', () => { full = !full; monitor(); paint(); });
+    $('ytMonitorBtn').addEventListener('click', () => { full = !full; tick(); });
     $('ytMode').addEventListener('click', (e) => { desk = !desk; e.currentTarget.textContent = 'MODE: ' + (desk ? 'DESKTOP' : 'MOBILE'); a.setYouTubeMode(desk); });
     $('ytOpen').addEventListener('click', (e) => { e.preventDefault(); a.openYouTube(desk ? 'https://www.youtube.com' : 'https://m.youtube.com'); });
-    setInterval(tick, 250);
+    setInterval(tick, 150);
     paint();
   })();
   </script>
@@ -4563,6 +4570,7 @@
       window._pa48Ctrl = {
         route: (bus) => { ensureAudioGraph(); bus.disconnect(); bus.connect(hpfNode); applyDspAudio(); },
         on: () => state.powerOn,
+        chain: () => [hpfNode, lpfNode, ...eqNodes, mp3Gain, analyser, pan],
         apply: () => applyDspAudio(),
         playing: (on) => { state.mp3Playing = on; if (!on && !state.signalOn && !state.toneOn) clearMeters(); renderInfo(); },
         pauseAll: () => {
@@ -6090,6 +6098,7 @@
     route: (bus) => { const ctx = ensureAudio(); if (!ctx) return; bus.disconnect(); bus.connect(eqNodes[0]); applyAudioDSP(); },
     apply: () => applyAudioDSP(),
     on: () => state.power && !state.booting,
+    chain: () => [...eqNodes, delayNode, hpfNode, lpfNode, compNode, masterGain, analyser],
     sync: () => { if (state.signalMode !== 'mp3' && state.power && !state.booting) { state.signalMode = 'mp3'; renderLCD(); } applyAudioDSP(); },
     playing: (on) => { if (on) stopTest(); state.signalMode = on ? 'mp3' : 'off'; applyAudioDSP(); renderLCD(); },
     play: () => playMp3(),

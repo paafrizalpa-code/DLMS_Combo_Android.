@@ -1,38 +1,49 @@
 (() => {
   if (window.__dlmsTap || window.top !== window || !/(^|\.)youtube\.com$/.test(location.hostname)) return;
   const T = window.__dlmsTap = {};
-  let ac, proc, tick = 0;
+  let ac, input, out, an, nodes = [], shape = '', conf = '', tick = 0, busy = false;
   const vids = [], done = new WeakSet();
   const id = () => (location.href.match(/(?:[?&]v=|\/(?:shorts|live)\/)([\w-]{11})/) || [])[1] || '';
   const isMain = (v) => !!id() && !v.closest('#inline-preview-player');
   const main = () => vids.find((v) => v.isConnected && !v.paused && isMain(v)) || vids.find((v) => v.isConnected && isMain(v));
   const b64 = (u) => { let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); };
+  // DSP mlaku nang kene (thread audio), dadi ora ono jeda lan ora kresek
   const graph = () => {
     if (!ac) {
       ac = new (window.AudioContext || window.webkitAudioContext)();
-      proc = ac.createScriptProcessor(2048, 2, 2);
-      proc.onaudioprocess = (e) => {
-        const l = e.inputBuffer.getChannelData(0), r = e.inputBuffer.getChannelData(1);
-        const p = new Int16Array(l.length * 2);
-        let any = 0;
-        for (let i = 0; i < l.length; i++) {
-          p[2 * i] = Math.max(-1, Math.min(1, l[i])) * 32767;
-          p[2 * i + 1] = Math.max(-1, Math.min(1, r[i])) * 32767;
-          any |= p[2 * i] | p[2 * i + 1];
-        }
-        if (any && window.DlmsYT) window.DlmsYT.pcm(b64(new Uint8Array(p.buffer)), ac.sampleRate);
-      };
-      proc.connect(ac.destination); // output kosong: swara mung metu liwat DLMS
+      input = ac.createGain(); out = ac.createGain(); out.gain.value = 0; out.connect(ac.destination);
     }
     if (ac.state !== 'running') ac.resume().catch(() => {});
     return ac.state === 'running';
+  };
+  const MAKE = { BiquadFilterNode: () => ac.createBiquadFilter(), GainNode: () => ac.createGain(), DelayNode: () => ac.createDelay(0.5),
+    DynamicsCompressorNode: () => ac.createDynamicsCompressor(), AnalyserNode: () => ac.createAnalyser(), StereoPannerNode: () => ac.createStereoPanner() };
+  const applyDsp = () => {
+    const s = window.DlmsYT.dsp();
+    if (!ac || s === conf) return;
+    conf = s;
+    if (!s) { out.gain.setTargetAtTime(0, ac.currentTime, 0.02); return; }
+    const d = JSON.parse(s), key = d.nodes.map((n) => n.c).join();
+    if (key !== shape) {
+      shape = key; input.disconnect(); nodes.forEach((n) => n.disconnect());
+      nodes = d.nodes.map((n) => MAKE[n.c]());
+      nodes.reduce((a, n) => (a.connect(n), n), input).connect(out);
+      an = nodes.find((n) => n.fftSize);
+    }
+    d.nodes.forEach((n, i) => {
+      const x = nodes[i];
+      if (n.type) x.type = n.type;
+      if (n.fft) { x.fftSize = n.fft; x.smoothingTimeConstant = n.sm; }
+      for (const k in n.p) x[k].setTargetAtTime(n.p[k], ac.currentTime, 0.02);
+    });
+    out.gain.setTargetAtTime(d.out, ac.currentTime, 0.02);
   };
   const hook = (v) => {
     if (v.__bad) return;
     if (!done.has(v)) {
       if (!graph()) { v.muted = true; return; }
       done.add(v);
-      try { ac.createMediaElementSource(v).connect(proc); vids.push(v); }
+      try { ac.createMediaElementSource(v).connect(input); vids.push(v); }
       catch (e) { v.__bad = true; v.muted = true; return; }
     }
     if (isMain(v) && v.__src !== v.currentSrc) { v.__src = v.currentSrc; v.muted = false; v.volume = 1; }
@@ -47,12 +58,24 @@
     document.querySelectorAll('video').forEach((v) => { if (!v.paused) hook(v); });
     const y = window.DlmsYT; if (!y) return;
     const v = main(); tick++;
-    if (tick % 4 === 0) y.state(JSON.stringify({ id: id(), playing: !!v && !v.paused }));
-    if (v && v.videoWidth && (!v.paused || tick % 8 === 0) && y.wantFrame()) {
+    applyDsp();
+    if (an && vids.some((x) => x.isConnected && !x.paused)) {
+      const f = new Uint8Array(an.frequencyBinCount), w = new Uint8Array(an.fftSize);
+      an.getByteFrequencyData(f); an.getByteTimeDomainData(w);
+      y.levels(b64(f), b64(w));
+    }
+    if (tick % 8 === 0) y.state(JSON.stringify({ id: id(), playing: !!v && !v.paused }));
+    if (v && v.videoWidth && (!v.paused || tick % 16 === 0) && !busy && y.wantFrame()) {
       const k = Math.min(426 / v.videoWidth, 426 / v.videoHeight);
       cv.width = v.videoWidth * k; cv.height = v.videoHeight * k;
       g.drawImage(v, 0, 0, cv.width, cv.height);
-      y.frame(cv.toDataURL('image/jpeg', 0.6).slice(23));
+      busy = true; // toBlob ora ngganjel audio
+      cv.toBlob((b) => {
+        if (!b) { busy = false; return; }
+        const f = new FileReader();
+        f.onload = () => { busy = false; y.frame(f.result.slice(23)); };
+        f.readAsDataURL(b);
+      }, 'image/jpeg', 0.6);
     }
-  }, 66);
+  }, 45);
 })();

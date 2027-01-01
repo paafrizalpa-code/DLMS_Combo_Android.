@@ -39,8 +39,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
@@ -55,8 +58,7 @@ class MainActivity : ComponentActivity() {
     private var youtubeTab by mutableStateOf(false)
     private var desktop by mutableStateOf(false)
     private var landscape by mutableStateOf(false)
-    private var audioBridgeOn by mutableStateOf(false)
-    private var ytMutedByDlms = true
+    private var audioBridgeOn by mutableStateOf(true)
     private var currentYtUrl by mutableStateOf(MOBILE_URL)
     private var fullView by mutableStateOf<View?>(null)
     private var fullCallback: WebChromeClient.CustomViewCallback? = null
@@ -71,59 +73,11 @@ class MainActivity : ComponentActivity() {
             fileCallback = null
         }
 
-    private val audioPermLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-            val granted = result[Manifest.permission.RECORD_AUDIO] == true ||
-                ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-            if (granted) {
-                launchMediaProjectionPrompt()
-            } else {
-                notifyCaptureState(false, "Izin mikrofon/audio dibutuhake kanggo bridge Android")
-            }
-        }
-
-    private val projectionLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-            if (res.resultCode == Activity.RESULT_OK && res.data != null) {
-                val svcIntent = Intent(this, AudioCaptureService::class.java).apply {
-                    action = AudioCaptureService.ACTION_START
-                    putExtra(AudioCaptureService.EXTRA_RESULT_CODE, res.resultCode)
-                    putExtra(AudioCaptureService.EXTRA_DATA, res.data)
-                    putExtra(AudioCaptureService.EXTRA_CAPTURE_ALL, true)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(svcIntent)
-                } else {
-                    startService(svcIntent)
-                }
-            } else {
-                notifyCaptureState(false, "Izin capture suara YouTube dibatalake")
-            }
-        }
-
     private lateinit var dlms: WebView
     private lateinit var youtube: WebView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        AudioCaptureService.onStateChanged = { active, message ->
-            audioBridgeOn = active
-            notifyCaptureState(active, message)
-        }
-        AudioCaptureService.onPcmFrame = { base64, sampleRate, rms ->
-            if (dlmsReady) {
-                dlms.post {
-                    dlms.evaluateJavascript(
-                        "window.dlmsNativeBridge&&window.dlmsNativeBridge.pushPcm('$base64',$sampleRate,$rms);",
-                        null
-                    )
-                }
-            }
-        }
 
         val assets = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
@@ -138,11 +92,7 @@ class MainActivity : ComponentActivity() {
                 override fun onPageFinished(view: WebView, url: String) {
                     super.onPageFinished(view, url)
                     dlmsReady = true
-                    notifyCaptureState(
-                        AudioCaptureService.isRunning,
-                        if (AudioCaptureService.isRunning) "Suara YouTube nyambung menyang IN A–D DLMS!"
-                        else "Siap • Pencet YT→IN nang ndhuwur kanggo njupuk suara"
-                    )
+                    notifyCaptureState(audioBridgeOn, "Siap • Puter lagu nang YouTube, sinyal otomatis mlebu DLMS")
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -162,7 +112,12 @@ class MainActivity : ComponentActivity() {
             loadUrl(DLMS_URL)
         }
 
+        val tap = this@MainActivity.assets.open("yt_tap.js").bufferedReader().use { it.readText() }
         youtube = newWebView().apply {
+            addJavascriptInterface(YtBridge(), "DlmsYT")
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(this, tap, setOf("https://*.youtube.com"))
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView,
@@ -179,12 +134,13 @@ class MainActivity : ComponentActivity() {
                 ) {
                     super.doUpdateVisitedHistory(view, url, isReload)
                     if (!url.isNullOrBlank()) syncYouTubeUrl(url)
+                    view.evaluateJavascript(tap, null)
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     super.onPageFinished(view, url)
                     if (!url.isNullOrBlank()) syncYouTubeUrl(url)
-                    applyYouTubeMuteState()
+                    view.evaluateJavascript(tap, null)
                 }
             }
             loadUrl(MOBILE_URL)
@@ -236,7 +192,7 @@ class MainActivity : ComponentActivity() {
                             audioBridgeOn,
                             activeColor = Color(0xFFE11D48)
                         ) {
-                            if (audioBridgeOn) stopAudioCapture() else requestAudioCapture()
+                            setYtInput(!audioBridgeOn)
                         }
                         TabButton(
                             if (landscape) "PORT" else "LAND",
@@ -250,20 +206,13 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     Box(Modifier.fillMaxWidth().weight(1f)) {
-                        AndroidView(
-                            factory = { dlms },
-                            modifier = Modifier.fillMaxSize(),
-                            update = {
-                                it.visibility = if (youtubeTab) View.INVISIBLE else View.VISIBLE
-                            }
-                        )
-                        AndroidView(
-                            factory = { youtube },
-                            modifier = Modifier.fillMaxSize(),
-                            update = {
-                                it.visibility = if (youtubeTab) View.VISIBLE else View.INVISIBLE
-                            }
-                        )
+                        // Loro-lorone tetep VISIBLE, supoyo YouTube ora mandek pas pindah tab
+                        Box(Modifier.fillMaxSize().zIndex(if (youtubeTab) 0f else 1f)) {
+                            AndroidView(factory = { dlms }, modifier = Modifier.fillMaxSize())
+                        }
+                        Box(Modifier.fillMaxSize().zIndex(if (youtubeTab) 1f else 0f)) {
+                            AndroidView(factory = { youtube }, modifier = Modifier.fillMaxSize())
+                        }
                     }
                 }
                 fullView?.let { v ->
@@ -415,8 +364,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        AudioCaptureService.onPcmFrame = null
-        AudioCaptureService.onStateChanged = null
         super.onDestroy()
     }
 
@@ -469,20 +416,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun applyYouTubeMuteState() {
-        val m = if (ytMutedByDlms) "true" else "false"
-        val js = "(function(){" +
-            "window.__dlmsMute=" + m + ";" +
-            "document.querySelectorAll('video,audio').forEach(function(el){el.muted=window.__dlmsMute;});" +
-            "if(!window.__dlmsMuteTimer){" +
-            "window.__dlmsMuteTimer=setInterval(function(){" +
-            "document.querySelectorAll('video,audio').forEach(function(el){if(el.muted!==window.__dlmsMute)el.muted=window.__dlmsMute;});" +
-            "},300);" +
-            "}" +
-            "})();"
-        youtube.evaluateJavascript(js, null)
-    }
-
     private fun toggleMode() {
         setYouTubeModeInternal(!desktop)
     }
@@ -505,40 +438,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestAudioCapture() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            notifyCaptureState(false, "Capture audio internal butuh Android 10+")
-            return
-        }
-        val needed = mutableListOf<String>()
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.RECORD_AUDIO)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if (needed.isNotEmpty()) {
-            audioPermLauncher.launch(needed.toTypedArray())
-        } else {
-            launchMediaProjectionPrompt()
-        }
+    private fun setYtInput(on: Boolean) {
+        notifyCaptureState(on, if (on) "YouTube nyambung menyang DLMS" else "Input YouTube dipateni")
     }
 
-    private fun launchMediaProjectionPrompt() {
-        val mpm = getSystemService(MediaProjectionManager::class.java)
-        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+    private fun toDlms(call: String) {
+        if (!dlmsReady) return
+        dlms.post { dlms.evaluateJavascript("window.dlmsNativeBridge&&window.dlmsNativeBridge.$call;", null) }
     }
 
-    private fun stopAudioCapture() {
-        val svcIntent = Intent(this, AudioCaptureService::class.java).apply {
-            action = AudioCaptureService.ACTION_STOP
+    private fun isBase64(s: String) = s.length < 400_000 &&
+        s.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' }
+
+    inner class YtBridge {
+        @JavascriptInterface
+        fun pcm(data: String, rate: Int) {
+            if (audioBridgeOn && isBase64(data)) toDlms("pushYt('$data',$rate)")
         }
-        startService(svcIntent)
+
+        @JavascriptInterface
+        fun wantFrame(): Boolean = !youtubeTab && dlmsReady
+
+        @JavascriptInterface
+        fun frame(data: String) {
+            if (isBase64(data)) toDlms("pushFrame('$data')")
+        }
+
+        @JavascriptInterface
+        fun state(json: String) {
+            val safe = runCatching { JSONObject(json).toString() }.getOrNull() ?: return
+            toDlms("onYtState($safe)")
+        }
     }
 
     private fun notifyCaptureState(active: Boolean, message: String) {
@@ -571,30 +501,38 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun startAudioCapture() {
-            runOnUiThread { requestAudioCapture() }
+            runOnUiThread { setYtInput(true) }
         }
 
         @JavascriptInterface
         fun stopAudioCapture() {
-            runOnUiThread { this@MainActivity.stopAudioCapture() }
+            runOnUiThread { setYtInput(false) }
         }
 
         @JavascriptInterface
-        fun isCaptureSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        fun isCaptureSupported(): Boolean = true
 
         @JavascriptInterface
-        fun isCapturing(): Boolean = AudioCaptureService.isRunning
+        fun isCapturing(): Boolean = audioBridgeOn
+
+        @JavascriptInterface
+        fun ytCommand(cmd: String) {
+            if (cmd !in listOf("play", "pause", "toggle")) return
+            runOnUiThread { youtube.evaluateJavascript("window.__dlmsTap&&window.__dlmsTap.cmd('$cmd');", null) }
+        }
+
+        @JavascriptInterface
+        fun ytPlay(id: String) {
+            if (!Regex("[A-Za-z0-9_-]{11}").matches(id)) return
+            runOnUiThread {
+                if (currentYtUrl.contains(id)) ytCommand("play")
+                else youtube.loadUrl((if (desktop) DESKTOP_URL else MOBILE_URL) + "/watch?v=" + id)
+            }
+        }
 
         @JavascriptInterface
         fun getCurrentYouTubeUrl(): String = currentYtUrl
 
-        @JavascriptInterface
-        fun setYouTubeMuted(muted: Boolean) {
-            runOnUiThread {
-                ytMutedByDlms = muted
-                applyYouTubeMuteState()
-            }
-        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")

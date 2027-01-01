@@ -2514,17 +2514,35 @@
     }
 
     let lastYtMuted = null;
+    let lastTarget = null;
+    function sendIframeMute(muted) {
+      const f = document.querySelector('#ytBox iframe');
+      if (!f || !f.contentWindow) return;
+      try {
+        f.contentWindow.postMessage(JSON.stringify({
+          event: 'command',
+          func: muted ? 'mute' : 'unMute',
+          args: []
+        }), '*');
+      } catch (e) {}
+    }
+
     window._syncYtMute = () => {
-      const a = android();
-      if (!a || !a.setYouTubeMuted) return;
       const t = getTargetDlms();
-      const canHear = t === 'wisdom' ? (window._wxCanHear !== false) : (window._pa48CanHear !== false);
-      const shouldMute = !canHear;
+      const ctrl = getCtrl(t);
+      const isPowerOn = !!(ctrl && ctrl.on && ctrl.on());
+      const pathOpen = t === 'wisdom' ? (window._wxCanHear === true) : (window._pa48CanHear === true);
+      const shouldMute = !(isPowerOn && pathOpen);
+      const a = android();
       if (shouldMute !== lastYtMuted) {
         lastYtMuted = shouldMute;
-        try { a.setYouTubeMuted(shouldMute); } catch (e) {}
+        sendIframeMute(shouldMute);
+        if (a && a.setYouTubeMuted) {
+          try { a.setYouTubeMuted(shouldMute); } catch (e) {}
+        }
       }
       if (shouldMute) window._ytNativeRms = 0;
+      return shouldMute;
     };
 
     function paintBadge() {
@@ -2751,20 +2769,34 @@
     });
 
     setInterval(() => {
-      if (bridgeActive) {
-        const ctrl = getCtrl(getTargetDlms());
-        if (ctrl) {
+      const t = getTargetDlms();
+      const ctrl = getCtrl(t);
+      if (ctrl && ctrl.apply) {
+        try { ctrl.apply(); } catch (e) {}
+      }
+      const isPowerOn = !!(ctrl && ctrl.on && ctrl.on());
+      if (t !== lastTarget) {
+        lastTarget = t;
+        paintBadge();
+        if (bridgeActive) routeYtToDlms(isPowerOn);
+      }
+      if (bridgeActive && ctrl) {
+        if (isPowerOn) {
           if (ctrl.sync) ctrl.sync();
-          else if (ctrl.apply) ctrl.apply();
+          else if (ctrl.playing) ctrl.playing(true);
+        } else if (ctrl.playing) {
+          ctrl.playing(false);
         }
       }
-    }, 500);
+      window._syncYtMute();
+    }, 250);
 
     document.addEventListener('securitypolicyviolation', (e) => {
       if (e.violatedDirective.startsWith('frame')) msg('YouTube diblokir ndek preview iki');
     });
 
     paintBadge();
+    setTimeout(() => { if (window._syncYtMute) window._syncYtMute(); }, 300);
   })();
   </script>
 

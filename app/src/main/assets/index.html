@@ -2815,7 +2815,7 @@
     const NAME = { pa48: 'PA 4.8', wisdom: 'WISDOM' };
     const ctlOf = (t) => t === 'wisdom' ? window._wisdomCtrl : t === 'pa48' ? window._pa48Ctrl : null;
     const msg = (t) => { const e = $('ytMsg'); if (e.textContent !== t) e.textContent = t; };
-    let input = true, full = true, desk = false, playing = false, last = 0, live = false, routed = null, bus = null, sent = null;
+    let curId = '', input = true, full = true, desk = false, playing = false, last = 0, live = false, routed = null, bus = null, sent = null;
     let rf = new Uint8Array(0), rt = new Uint8Array(0);
     // catet nilai tujuan setelan DSP, ben iso dikirim nang YouTube
     const setT = AudioParam.prototype.setTargetAtTime;
@@ -2850,7 +2850,7 @@
         const ac = window._ac || (window._ac = new (window.AudioContext || window.webkitAudioContext)());
         if (bus) bus.disconnect(); bus = ac.createGain(); c.route(bus); routed = t;
       }
-      const was = live; live = on && Date.now() - last < 600;
+      const was = live; live = on && Date.now() - last < 600; window._ytLive = live;
       let conf = '';
       if (on) {
         if (live) { if (c.sync) c.sync(); else c.playing(true); }
@@ -2872,6 +2872,7 @@
       },
       pushFrame: (b) => { img.src = 'data:image/jpeg;base64,' + b; if (!img.isConnected) $('ytBox').replaceChildren(img); },
       onYtState: (s) => {
+        curId = s.id;
         if (s.playing && !playing) window.Decks.stop();
         playing = s.playing;
         if (!s.id) $('ytBox').replaceChildren();
@@ -2888,7 +2889,7 @@
     $('ytBridgeBtn').addEventListener('click', () => input ? a.stopAudioCapture() : a.startAudioCapture());
     $('ytMonitorBtn').addEventListener('click', () => { full = !full; tick(); });
     $('ytMode').addEventListener('click', (e) => { desk = !desk; e.currentTarget.textContent = 'MODE: ' + (desk ? 'DESKTOP' : 'MOBILE'); a.setYouTubeMode(desk); });
-    $('ytOpen').addEventListener('click', (e) => { e.preventDefault(); a.openYouTube(desk ? 'https://www.youtube.com' : 'https://m.youtube.com'); });
+    $('ytOpen').addEventListener('click', (e) => { e.preventDefault(); a.openYouTube(curId ? a.getCurrentYouTubeUrl() : desk ? 'https://www.youtube.com' : 'https://m.youtube.com'); });
     setInterval(tick, 150);
     paint();
   })();
@@ -5951,6 +5952,10 @@
 
   // ---- LED Meter & GR Limiter Loop (ZERO idle movement!) ----
   function animate() {
+    // pas YouTube live, meter Wisdom digambar ~15x/detik ben swara ora patah
+    const nw = performance.now();
+    if (window._ytLive && nw - (animate.t || 0) < 66) { requestAnimationFrame(animate); return; }
+    animate.t = nw;
     if (!state.power) { requestAnimationFrame(animate); return; }
 
     if (state.booting) {

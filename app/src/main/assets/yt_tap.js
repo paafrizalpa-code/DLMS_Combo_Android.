@@ -10,7 +10,7 @@
   // DSP mlaku nang kene (thread audio), dadi ora ono jeda lan ora kresek
   const graph = () => {
     if (!ac) {
-      ac = new (window.AudioContext || window.webkitAudioContext)();
+      ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 0.08 });
       input = ac.createGain(); out = ac.createGain(); out.gain.value = 0; out.connect(ac.destination);
     }
     if (ac.state !== 'running') ac.resume().catch(() => {});

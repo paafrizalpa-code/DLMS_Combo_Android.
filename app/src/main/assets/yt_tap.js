@@ -53,16 +53,43 @@
     if (c === 'pause' || (c === 'toggle' && !v.paused)) v.pause(); else v.play();
   };
   document.addEventListener('playing', (e) => { if (e.target.tagName === 'VIDEO') hook(e.target); }, true);
+  // iklan: banner didelikne, iklan video dibisukne terus dilompati
+  let sheet;
+  const skipAds = () => {
+    if (!sheet) {
+      try {
+        sheet = new CSSStyleSheet();
+        sheet.replaceSync('ytm-promoted-sparkles-web-renderer,ytm-promoted-sparkles-text-search-renderer,ytm-promoted-video-renderer,ytm-companion-ad-renderer,ytm-companion-slot,ad-slot-renderer,ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-display-ad-renderer,ytd-promoted-sparkles-web-renderer,#masthead-ad,#player-ads,.ytp-ad-overlay-container{display:none!important}');
+      } catch (e) { sheet = null; }
+    }
+    if (sheet && !document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    let ad = false;
+    document.querySelectorAll('video').forEach((v) => {
+      if (v.closest('.ad-showing')) {
+        ad = true;
+        if (isFinite(v.duration) && v.duration > 0) {
+          v.__ad = true; v.playbackRate = 16;
+          if (v.currentTime < v.duration - 0.5) v.currentTime = v.duration - 0.1;
+          if (v.paused) v.play().catch(() => {});
+        }
+      } else if (v.__ad) { v.__ad = false; v.playbackRate = 1; }
+    });
+    document.querySelectorAll('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button').forEach((b) => b.click());
+    if (input) input.gain.value = ad ? 0 : 1;
+  };
+  let fb, wb;
   const cv = document.createElement('canvas'), g = cv.getContext('2d');
   setInterval(() => {
     document.querySelectorAll('video').forEach((v) => { if (!v.paused) hook(v); });
     const y = window.DlmsYT; if (!y) return;
     const v = main(); tick++;
-    applyDsp();
+    if (ac && ac.state !== 'running') ac.resume().catch(() => {}); // bar ditelpon/ditinggal, swara urip maneh
+    if (tick % 3 === 0) applyDsp();
+    if (tick % 2 === 0) skipAds();
     if (an && vids.some((x) => x.isConnected && !x.paused)) {
-      const f = new Uint8Array(an.frequencyBinCount), w = new Uint8Array(an.fftSize);
-      an.getByteFrequencyData(f); an.getByteTimeDomainData(w);
-      y.levels(b64(f), b64(w));
+      if (!fb || fb.length !== an.frequencyBinCount) { fb = new Uint8Array(an.frequencyBinCount); wb = new Uint8Array(an.fftSize); }
+      an.getByteFrequencyData(fb); an.getByteTimeDomainData(wb);
+      y.levels(b64(fb), b64(wb));
     }
     if (tick % 8 === 0) y.state(JSON.stringify({ id: id(), playing: !!v && !v.paused }));
     if (v && v.videoWidth && (!v.paused || tick % 16 === 0) && !busy && y.wantFrame()) {

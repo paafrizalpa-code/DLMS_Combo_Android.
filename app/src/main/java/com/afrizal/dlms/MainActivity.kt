@@ -1,18 +1,17 @@
-package com.afrizal.dlms
+package com.afrizalaudio.rack
 
-import android.Manifest
 import android.annotation.SuppressLint
-import android.app.Activity
-import android.content.Intent
-import android.content.pm.ActivityInfo
-import android.content.pm.PackageManager
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import android.view.View
-import android.view.ViewGroup
-import android.webkit.*
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -23,10 +22,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -40,115 +44,41 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
-import androidx.core.content.ContextCompat
-import androidx.webkit.WebViewAssetLoader
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.delay
-import org.json.JSONObject
-
-private const val DLMS_URL = "https://appassets.androidplatform.net/assets/index.html"
-private const val MOBILE_URL = "https://m.youtube.com"
-private const val DESKTOP_URL = "https://www.youtube.com"
-private const val DESKTOP_UA =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 
 class MainActivity : ComponentActivity() {
-    private var showSplash by mutableStateOf(true)
-    private var youtubeTab by mutableStateOf(false)
-    private var desktop by mutableStateOf(false)
-    private var landscape by mutableStateOf(false)
-    private var audioBridgeOn by mutableStateOf(true)
-    private var currentYtUrl by mutableStateOf(MOBILE_URL)
-    private var fullView by mutableStateOf<View?>(null)
-    private var fullCallback: WebChromeClient.CustomViewCallback? = null
-    private var fileCallback: ValueCallback<Array<Uri>>? = null
-    private var dlmsReady = false
-    @Volatile private var ytDspConfig = ""
+    // tombol PILIH MP3 / MP4
+    private var pick: ValueCallback<Array<Uri>>? = null
+    private val picker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        pick?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
+        pick = null
+    }
 
-    private val filePicker =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            fileCallback?.onReceiveValue(
-                WebChromeClient.FileChooserParams.parseResult(it.resultCode, it.data)
-            )
-            fileCallback = null
+    private fun hideSystemBars() {
+        // status bar HP (jam, sinyal, notif) didelikne
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
         }
+    }
 
-    private lateinit var dlms: WebView
-    private lateinit var youtube: WebView
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
 
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val assets = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
-            .build()
-
-        dlms = newWebView().apply {
-            addJavascriptInterface(DlmsBridge(), "AndroidDLMS")
-            webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
-                    assets.shouldInterceptRequest(request.url)
-
-                override fun onPageFinished(view: WebView, url: String) {
-                    super.onPageFinished(view, url)
-                    dlmsReady = true
-                    notifyCaptureState(audioBridgeOn, "Siap • Puter lagu nang YouTube, sinyal otomatis mlebu DLMS")
-                }
-
-                override fun shouldOverrideUrlLoading(
-                    view: WebView,
-                    request: WebResourceRequest
-                ): Boolean {
-                    val url = request.url
-                    val host = url.host?.lowercase() ?: return false
-                    if (!request.isForMainFrame) return false
-                    if (host.endsWith("youtube.com") || host == "youtu.be") {
-                        openYouTubeInternal(url.toString())
-                        return true
-                    }
-                    return false
-                }
-            }
-            loadUrl(DLMS_URL)
-        }
-
-        val tap = this@MainActivity.assets.open("yt_tap.js").bufferedReader().use { it.readText() }
-        youtube = newWebView().apply {
-            addJavascriptInterface(YtBridge(), "DlmsYT")
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                WebViewCompat.addDocumentStartJavaScript(this, tap, setOf("https://*.youtube.com"))
-            }
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView,
-                    request: WebResourceRequest
-                ): Boolean {
-                    val scheme = request.url.scheme?.lowercase() ?: return true
-                    return scheme != "http" && scheme != "https"
-                }
-
-                override fun doUpdateVisitedHistory(
-                    view: WebView,
-                    url: String?,
-                    isReload: Boolean
-                ) {
-                    super.doUpdateVisitedHistory(view, url, isReload)
-                    if (!url.isNullOrBlank()) syncYouTubeUrl(url)
-                    view.evaluateJavascript(tap, null)
-                }
-
-                override fun onPageFinished(view: WebView, url: String?) {
-                    super.onPageFinished(view, url)
-                    if (!url.isNullOrBlank()) syncYouTubeUrl(url)
-                    view.evaluateJavascript(tap, null)
-                }
-            }
-            loadUrl(MOBILE_URL)
-        }
-
+        hideSystemBars()
         setContent {
+            var showSplash by remember { mutableStateOf(true) }
             var splashProgress by remember { mutableFloatStateOf(0f) }
+            var showYouTube by remember { mutableStateOf(false) }
+            var ytInitialized by remember { mutableStateOf(false) }
+            var ytDesktopMode by remember { mutableStateOf(false) }
+            var ytWebViewRef by remember { mutableStateOf<WebView?>(null) }
 
             LaunchedEffect(Unit) {
                 val totalMs = 10_000L
@@ -163,71 +93,128 @@ class MainActivity : ComponentActivity() {
                 showSplash = false
             }
 
-            BackHandler {
-                when {
-                    showSplash -> {}
-                    fullView != null -> fullCallback?.onCustomViewHidden()
-                    youtubeTab && youtube.canGoBack() -> youtube.goBack()
-                    youtubeTab -> youtubeTab = false
-                    else -> finish()
+            BackHandler(enabled = showSplash || showYouTube) {
+                if (showSplash) return@BackHandler
+                val wv = ytWebViewRef
+                if (wv != null && wv.canGoBack()) {
+                    wv.goBack()
+                } else {
+                    // Sembunyikan YouTube ke latar belakang -> SUARA TETAP JALAN!
+                    showYouTube = false
                 }
             }
 
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .safeDrawingPadding()
-            ) {
-                Column(Modifier.fillMaxSize()) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+            Box(modifier = Modifier.fillMaxSize().background(Color(0xFF06080C))) {
+                // LAYER 1: Rack / Mixer utama (index.html)
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(if (showYouTube) 0f else 2f),
+                    factory = { context ->
+                        WebView(context).apply {
+                            overScrollMode = View.OVER_SCROLL_NEVER
+                            webViewClient = WebViewClient()
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                mediaPlaybackRequiresUserGesture = false
+                                allowFileAccess = true
+                                cacheMode = WebSettings.LOAD_DEFAULT
+                            }
+                            addJavascriptInterface(
+                                YouTubeBridge(
+                                    onOpenYouTube = { _, mode ->
+                                        post {
+                                            ytDesktopMode = (mode == "desktop")
+                                            ytInitialized = true
+                                            showYouTube = true
+                                        }
+                                    },
+                                    onSetGain = { gain ->
+                                        val v = gain.coerceIn(0.0, 1.0)
+                                        RackLink.mainHandler.post {
+                                            RackLink.yt?.evaluateJavascript(
+                                                "window.__dlmsTap&&window.__dlmsTap.setVolume($v)",
+                                                null
+                                            )
+                                        }
+                                    },
+                                    onSetDsp = { json ->
+                                        RackLink.mainHandler.post {
+                                            RackLink.yt?.evaluateJavascript(
+                                                "window.__dlmsTap&&window.__dlmsTap.setDsp($json)",
+                                                null
+                                            )
+                                        }
+                                    }
+                                ),
+                                "AndroidYouTubeBridge"
+                            )
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onShowFileChooser(v: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
+                                    pick?.onReceiveValue(null)
+                                    pick = cb
+                                    return try { picker.launch(p.createIntent()); true } catch (e: Exception) { pick = null; false }
+                                }
+                            }
+                            RackLink.rack = this
+                            loadUrl("file:///android_asset/index.html")
+                        }
+                    }
+                )
+
+                // LAYER 2: YouTube Resmi (AndroidWebView) -> TIDAK DI-DESTROY saat tekan X!
+                if (ytInitialized) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (showYouTube) 3f else -1f)
+                            .alpha(if (showYouTube) 1f else 0f)
+                            .background(Color(0xFF06080C))
                     ) {
-                        TabButton("DLMS", !youtubeTab) { youtubeTab = false }
-                        TabButton("YOUTUBE", youtubeTab) { youtubeTab = true }
-                        TabButton(
-                            if (audioBridgeOn) "YT→IN: ON" else "YT→IN: OFF",
-                            audioBridgeOn,
-                            activeColor = Color(0xFFE11D48)
-                        ) {
-                            setYtInput(!audioBridgeOn)
-                        }
-                        TabButton(
-                            if (landscape) "PORT" else "LAND",
-                            landscape,
-                            activeColor = Color(0xFF2563EB)
-                        ) {
-                            toggleOrientation()
-                        }
-                        if (youtubeTab) {
-                            TabButton(if (desktop) "DESK" else "MOB", false) { toggleMode() }
-                        }
-                    }
-                    Box(Modifier.fillMaxWidth().weight(1f)) {
-                        // Loro-lorone tetep VISIBLE, supoyo YouTube ora mandek pas pindah tab
-                        Box(Modifier.fillMaxSize().zIndex(if (youtubeTab) 0f else 1f)) {
-                            AndroidView(factory = { dlms }, modifier = Modifier.fillMaxSize())
-                        }
-                        Box(Modifier.fillMaxSize().zIndex(if (youtubeTab) 1f else 0f)) {
-                            AndroidView(factory = { youtube }, modifier = Modifier.fillMaxSize())
-                        }
-                    }
-                }
-                fullView?.let { v ->
-                    key(v) {
-                        AndroidView(
-                            factory = { v },
+                        Row(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black)
+                                .fillMaxWidth()
+                                .background(Color(0xFF0B1420))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (ytDesktopMode) "YouTube Desktop • CH 1/2" else "YouTube Mobile • CH 1/2",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Button(
+                                    onClick = { ytDesktopMode = !ytDesktopMode },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(if (ytDesktopMode) "Mobile" else "Desktop", fontSize = 11.sp)
+                                }
+                                Button(
+                                    onClick = { showYouTube = false },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Text("✕", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                                }
+                            }
+                        }
+                        OfficialYouTubeWebView(
+                            desktopMode = ytDesktopMode,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            onWebViewReady = { ytWebViewRef = it; RackLink.yt = it }
                         )
                     }
                 }
+
+                // LAYER 3: Splash Screen 10 detik AFRIZAL SETUDIO (landscape-friendly)
                 if (showSplash) {
-                    SplashOverlay(progress = splashProgress)
+                    Box(modifier = Modifier.fillMaxSize().zIndex(10f)) {
+                        SplashOverlay(progress = splashProgress)
+                    }
                 }
             }
         }
@@ -284,307 +271,85 @@ class MainActivity : ComponentActivity() {
                 ),
             contentAlignment = Alignment.Center
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(horizontal = 28.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                modifier = Modifier.padding(horizontal = 32.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(164.dp)
-                        .clip(RoundedCornerShape(28.dp))
-                        .border(3.dp, borderBrush, RoundedCornerShape(28.dp))
+                        .size(148.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .border(3.dp, borderBrush, RoundedCornerShape(24.dp))
                         .background(Color(0xFF0A0F18))
                         .padding(6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.splash_logo),
-                        contentDescription = "DLMS Combo Logo",
+                        contentDescription = "Sound System Rack Logo",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(22.dp))
+                            .clip(RoundedCornerShape(18.dp))
                     )
                 }
 
-                Spacer(modifier = Modifier.height(28.dp))
-
-                CircularProgressIndicator(
-                    modifier = Modifier.size(44.dp),
-                    color = Color(0xFF22F3C8),
-                    trackColor = Color(0xFF1E293B),
-                    strokeWidth = 4.dp
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Text(
-                    text = "Memuat DLMS... ${(progress * 100).toInt()}%",
-                    color = Color(0xFFCBD5E1),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth(0.72f)
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(6.dp)),
-                    color = Color(0xFF22F3C8),
-                    trackColor = Color(0xFF1E293B)
-                )
-
-                Spacer(modifier = Modifier.height(28.dp))
-
-                Text(
-                    text = "AFRIZAL SETUDIO",
-                    style = TextStyle(
-                        brush = shinyBrush,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 3.sp,
-                        textAlign = TextAlign.Center
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "AFRIZAL SETUDIO",
+                        style = TextStyle(
+                            brush = shinyBrush,
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 3.sp,
+                            textAlign = TextAlign.Center
+                        )
                     )
-                )
 
-                Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                Text(
-                    text = "PA 4.8 DSP  •  WISDOM DX-2060",
-                    color = Color(0xFF64748B),
-                    fontSize = 11.sp,
-                    letterSpacing = 2.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-    }
+                    Text(
+                        text = "SOUND SYSTEM RACK  •  MIXER CONSOLE",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                        letterSpacing = 2.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
 
-    override fun onDestroy() {
-        super.onDestroy()
-    }
+                    Spacer(modifier = Modifier.height(18.dp))
 
-    @Composable
-    private fun TabButton(
-        text: String,
-        on: Boolean,
-        activeColor: Color = Color(0xFF0EA47F),
-        click: () -> Unit
-    ) {
-        Button(
-            onClick = click,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (on) activeColor else Color(0xFF1B2230)
-            )
-        ) {
-            Text(text, fontSize = 10.sp, maxLines = 1)
-        }
-    }
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(36.dp),
+                        color = Color(0xFF22F3C8),
+                        trackColor = Color(0xFF1E293B),
+                        strokeWidth = 3.5.dp
+                    )
 
-    private fun toggleOrientation() {
-        landscape = !landscape
-        requestedOrientation = if (landscape) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        }
-    }
+                    Spacer(modifier = Modifier.height(10.dp))
 
-    private fun openYouTubeInternal(url: String) {
-        runOnUiThread {
-            val clean = url.trim().ifEmpty { if (desktop) DESKTOP_URL else MOBILE_URL }
-            youtubeTab = true
-            if (clean != currentYtUrl) {
-                currentYtUrl = clean
-                youtube.loadUrl(clean)
-            }
-        }
-    }
+                    Text(
+                        text = "Memuat Rack... ${(progress * 100).toInt()}%",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
 
-    private fun setYouTubeModeInternal(isDesktop: Boolean) {
-        runOnUiThread {
-            if (desktop == isDesktop) return@runOnUiThread
-            desktop = isDesktop
-            youtube.settings.userAgentString = if (desktop) DESKTOP_UA else ""
-            val target = if (desktop) DESKTOP_URL else MOBILE_URL
-            currentYtUrl = target
-            youtube.loadUrl(target)
-        }
-    }
+                    Spacer(modifier = Modifier.height(6.dp))
 
-    private fun toggleMode() {
-        setYouTubeModeInternal(!desktop)
-    }
-
-    private fun syncYouTubeUrl(url: String) {
-        currentYtUrl = url
-        if (!dlmsReady) return
-        val isVideo = url.contains("youtube.com/watch") ||
-            url.contains("youtu.be/") ||
-            url.contains("youtube.com/shorts/") ||
-            url.contains("youtube.com/live/")
-        if (isVideo) {
-            val quoted = JSONObject.quote(url)
-            dlms.post {
-                dlms.evaluateJavascript(
-                    "window.dlmsNativeBridge&&window.dlmsNativeBridge.onYouTubeUrl($quoted);",
-                    null
-                )
-            }
-        }
-    }
-
-    private fun setYtInput(on: Boolean) {
-        notifyCaptureState(on, if (on) "YouTube nyambung menyang DLMS" else "Input YouTube dipateni")
-    }
-
-    private fun toDlms(call: String) {
-        if (!dlmsReady) return
-        dlms.post { dlms.evaluateJavascript("window.dlmsNativeBridge&&window.dlmsNativeBridge.$call;", null) }
-    }
-
-    private fun isBase64(s: String) = s.length < 400_000 &&
-        s.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' }
-
-    inner class YtBridge {
-        @JavascriptInterface
-        fun dsp(): String = if (audioBridgeOn) ytDspConfig else ""
-
-        @JavascriptInterface
-        fun levels(freq: String, wave: String) {
-            if (isBase64(freq) && isBase64(wave)) toDlms("pushLevels('$freq','$wave')")
-        }
-
-        @JavascriptInterface
-        fun wantFrame(): Boolean = !youtubeTab && dlmsReady
-
-        @JavascriptInterface
-        fun frame(data: String) {
-            if (isBase64(data)) toDlms("pushFrame('$data')")
-        }
-
-        @JavascriptInterface
-        fun state(json: String) {
-            val safe = runCatching { JSONObject(json).toString() }.getOrNull() ?: return
-            toDlms("onYtState($safe)")
-        }
-    }
-
-    private fun notifyCaptureState(active: Boolean, message: String) {
-        audioBridgeOn = active
-        if (!dlmsReady) return
-        val quotedMsg = JSONObject.quote(message)
-        dlms.post {
-            dlms.evaluateJavascript(
-                "window.dlmsNativeBridge&&window.dlmsNativeBridge.onCaptureState($active,$quotedMsg);",
-                null
-            )
-        }
-    }
-
-    inner class DlmsBridge {
-        @JavascriptInterface
-        fun openYouTube(url: String?) {
-            openYouTubeInternal(url ?: "")
-        }
-
-        @JavascriptInterface
-        fun setYouTubeMode(isDesktop: Boolean) {
-            setYouTubeModeInternal(isDesktop)
-        }
-
-        @JavascriptInterface
-        fun toggleLandscape() {
-            runOnUiThread { toggleOrientation() }
-        }
-
-        @JavascriptInterface
-        fun startAudioCapture() {
-            runOnUiThread { setYtInput(true) }
-        }
-
-        @JavascriptInterface
-        fun stopAudioCapture() {
-            runOnUiThread { setYtInput(false) }
-        }
-
-        @JavascriptInterface
-        fun isCaptureSupported(): Boolean = true
-
-        @JavascriptInterface
-        fun isCapturing(): Boolean = audioBridgeOn
-
-        @JavascriptInterface
-        fun ytDsp(json: String) {
-            ytDspConfig = json
-        }
-
-        @JavascriptInterface
-        fun ytCommand(cmd: String) {
-            if (cmd !in listOf("play", "pause", "toggle")) return
-            runOnUiThread { youtube.evaluateJavascript("window.__dlmsTap&&window.__dlmsTap.cmd('$cmd');", null) }
-        }
-
-        @JavascriptInterface
-        fun ytPlay(id: String) {
-            if (!Regex("[A-Za-z0-9_-]{11}").matches(id)) return
-            runOnUiThread {
-                if (currentYtUrl.contains(id)) ytCommand("play")
-                else youtube.loadUrl((if (desktop) DESKTOP_URL else MOBILE_URL) + "/watch?v=" + id)
-            }
-        }
-
-        @JavascriptInterface
-        fun getCurrentYouTubeUrl(): String = currentYtUrl
-
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun newWebView() = WebView(this).apply {
-        layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        )
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-        settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            javaScriptCanOpenWindowsAutomatically = true
-            setSupportMultipleWindows(false)
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            builtInZoomControls = true
-            displayZoomControls = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        }
-        webChromeClient = object : WebChromeClient() {
-            override fun onShowFileChooser(
-                view: WebView,
-                callback: ValueCallback<Array<Uri>>,
-                params: FileChooserParams
-            ): Boolean {
-                fileCallback?.onReceiveValue(null)
-                fileCallback = callback
-                filePicker.launch(params.createIntent())
-                return true
-            }
-
-            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-                fullView = view
-                fullCallback = callback
-            }
-
-            override fun onHideCustomView() {
-                fullView = null
-                fullCallback = null
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .width(240.dp)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(6.dp)),
+                        color = Color(0xFF22F3C8),
+                        trackColor = Color(0xFF1E293B)
+                    )
+                }
             }
         }
     }
